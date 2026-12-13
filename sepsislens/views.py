@@ -5,7 +5,9 @@ import os
 import io
 import json
 import csv
+import uuid
 import pandas as pd
+from django.conf import settings
 from django.shortcuts import render, redirect
 from django.http import HttpResponse, JsonResponse
 from django.contrib import messages
@@ -17,9 +19,18 @@ from ml.evaluation import get_model_comparison_data, get_early_warning_data
 from ml.config import ALL_RAW_FEATURES, DEFAULT_THRESHOLD, VITALS, LABS, STATIC
 from .forms import CSVUploadForm
 
-# Global in-memory cache for recent predictions (keyed by session_key)
+# Global in-memory cache for recent predictions (keyed by per-session cache key)
 # Allows fast pagination, charts, export, and SHAP explanations
 PREDICTION_CACHE = {}
+
+
+def _get_cache_key(request, create=False):
+    """Return a stable per-session cache key compatible with signed-cookie sessions."""
+    cache_key = request.session.get("prediction_cache_key")
+    if not cache_key and create:
+        cache_key = uuid.uuid4().hex
+        request.session["prediction_cache_key"] = cache_key
+    return cache_key
 
 def home_view(request):
     """Dashboard homepage."""
@@ -83,7 +94,8 @@ def upload_view(request):
                         'synthetic_icu': 'sample_data/sample_patient_icu.csv',
                         'invalid': 'sample_data/sample_invalid_missing.csv',
                     }
-                    sample_path = sample_map.get(sample_choice)
+                    sample_rel_path = sample_map.get(sample_choice)
+                    sample_path = os.path.join(settings.BASE_DIR, sample_rel_path) if sample_rel_path else None
                     if sample_path and os.path.exists(sample_path):
                         df = pd.read_csv(sample_path)
                         filename = os.path.basename(sample_path)
@@ -125,11 +137,9 @@ def upload_view(request):
                 results = predictor.predict(df, threshold=threshold)
 
                 # Store in session and in-memory cache
-                if not request.session.session_key:
-                    request.session.save()
-                session_key = request.session.session_key
+                cache_key = _get_cache_key(request, create=True)
 
-                PREDICTION_CACHE[session_key] = {
+                PREDICTION_CACHE[cache_key] = {
                     'filename': filename,
                     'summary': summary,
                     'results': results,
@@ -158,8 +168,8 @@ def upload_view(request):
 
 def results_view(request):
     """Displays prediction results."""
-    session_key = request.session.session_key
-    cached = PREDICTION_CACHE.get(session_key) if session_key else None
+    cache_key = _get_cache_key(request)
+    cached = PREDICTION_CACHE.get(cache_key) if cache_key else None
 
     if not cached or 'results' not in cached:
         return render(request, 'sepsislens/results.html', {
@@ -201,8 +211,8 @@ def results_view(request):
 
 def explain_view(request):
     """Explainability page with global importance and patient-level SHAP explanation."""
-    session_key = request.session.session_key
-    cached = PREDICTION_CACHE.get(session_key)
+    cache_key = _get_cache_key(request)
+    cached = PREDICTION_CACHE.get(cache_key) if cache_key else None
 
     explainer = SepsisExplainer()
     global_importance = explainer.get_global_importance(top_n=25)
@@ -333,8 +343,8 @@ def about_view(request):
 
 def export_results_csv(request):
     """Exports prediction results to downloadable CSV."""
-    session_key = request.session.session_key
-    cached = PREDICTION_CACHE.get(session_key)
+    cache_key = _get_cache_key(request)
+    cached = PREDICTION_CACHE.get(cache_key) if cache_key else None
 
     if not cached or 'results' not in cached:
         return HttpResponse("No prediction results to export.", status=400)
@@ -365,8 +375,8 @@ def export_results_csv(request):
 
 def api_explain_row(request):
     """Returns JSON feature influence for a specific prediction row (for the Results modal)."""
-    session_key = request.session.session_key
-    cached = PREDICTION_CACHE.get(session_key) if session_key else None
+    cache_key = _get_cache_key(request)
+    cached = PREDICTION_CACHE.get(cache_key) if cache_key else None
     if not cached or 'results' not in cached:
         return JsonResponse({'error': 'No active prediction session.'}, status=404)
 

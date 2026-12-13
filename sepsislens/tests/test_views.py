@@ -67,3 +67,32 @@ class ViewAndExportTests(TestCase):
         self.assertEqual(explain_resp.status_code, 200)
         self.assertContains(explain_resp, "Prediction Explanation")
         self.assertContains(explain_resp, "Most Relevant Influencing Factors")
+
+    def test_vercel_https_proxy_csrf_and_signed_cookie_session(self):
+        """Verify POST upload works over Vercel HTTPS proxy headers without DB-backed sessions."""
+        from django.conf import settings
+        self.assertEqual(settings.SESSION_ENGINE, 'django.contrib.sessions.backends.signed_cookies')
+
+        csrf_client = Client(enforce_csrf_checks=True)
+        get_resp = csrf_client.get(
+            reverse('upload'),
+            HTTP_HOST='sepsis-prediction-gamma.vercel.app',
+            HTTP_X_FORWARDED_PROTO='https',
+        )
+        self.assertEqual(get_resp.status_code, 200)
+        csrf_token = get_resp.cookies['csrftoken'].value
+
+        post_resp = csrf_client.post(
+            reverse('upload'),
+            {
+                'csrfmiddlewaretoken': csrf_token,
+                'sample_choice': 'synthetic_icu',
+                'decision_threshold': 0.2604,
+            },
+            HTTP_HOST='sepsis-prediction-gamma.vercel.app',
+            HTTP_ORIGIN='https://sepsis-prediction-gamma.vercel.app',
+            HTTP_X_FORWARDED_PROTO='https',
+            follow=True,
+        )
+        self.assertEqual(post_resp.status_code, 200)
+        self.assertContains(post_resp, "Prediction Results")
